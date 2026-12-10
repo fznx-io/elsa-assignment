@@ -12,3 +12,7 @@ updates:
   - package-ecosystem: docker
     directories: [/app, /toolbox]
     schedule: { interval: monthly }
+    ignore:
+      # Patch bumps only: moving to a new Python minor is a deliberate change, not a chore.
+      - dependency-name: python
+        update-types: [version-update:semver-minor, version-update:semver-major]

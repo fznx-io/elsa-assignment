@@ -44,8 +44,15 @@ automatic.
   doesn't use setuptools: Trivy found it in the dependency list that pip ships inside itself,
   and pip was in the runtime image. Fix: remove pip from the runtime image, since a running
   service doesn't need a package manager. I didn't add the CVE to an ignore list.
-- **Deliberate failure:** a branch with a planted finding shows the SAST gate failing the
-  run and blocking the image job. The link is below.
+- **Deliberate failure:** the `gate-demo` branch, never merged, plants a command injection
+  (`subprocess.run(f"ping -c1 {host}", shell=True)`).
+  [That run](https://github.com/fznx-io/elsa-assignment/actions/runs/48477914046) shows
+  `sast: failure` from `subprocess-shell-true`, then `image: skipped` and `deploy: skipped`.
+- **Trivy blocked a real update:** within minutes of enabling Dependabot, it proposed
+  `python:3.15.0-slim`. That image carried 12 fixable HIGH OS CVEs (apt, libc).
+  [Trivy failed the PR](https://github.com/fznx-io/elsa-assignment/actions/runs/48477496646),
+  so the image was never pushed. Dependabot now proposes only patch updates for the Python
+  base image. A new Python minor version is a deliberate change.
 
 ### Handling a finding
 
