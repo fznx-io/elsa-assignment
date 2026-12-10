@@ -7,6 +7,7 @@ services:
   toolbox:
     build: ./toolbox
     image: elsa-assignment-toolbox:local
+    pull_policy: build   # local-only image: build it, never try (and fail) to pull it first
     command: ["bash", "/work/scripts/00-cluster.sh", "--bootstrap"]
     init: true
     restart: unless-stopped
