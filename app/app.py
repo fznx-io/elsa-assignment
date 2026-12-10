@@ -4,7 +4,8 @@ import os
 import random
 import time
 
-from flask import Flask, Response, jsonify, request
+import anyio
+from fastapi import FastAPI, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 
 QUOTES = [
@@ -28,6 +29,9 @@ WORK_UNITS = Gauge("quote_cpu_work_units", "Loop iterations of CPU work per quot
 
 KNOWN_PATHS = {"/healthz", "/readyz", "/metrics", "/api/quote"}
 TARGET_CPU_SECONDS = float(os.environ.get("QUOTE_CPU_MS", "100")) / 1000
+# The GIL gives one process ~1 CPU, so burning more quotes at once adds no throughput,
+# only GIL contention that would starve /healthz. Extra requests queue here instead.
+QUOTE_LIMITER = anyio.CapacityLimiter(int(os.environ.get("QUOTE_CONCURRENCY", "2")))
 
 
 def burn(units: int) -> int:
@@ -55,40 +59,39 @@ def calibrate(target: float) -> int:
 WORK = calibrate(TARGET_CPU_SECONDS)
 WORK_UNITS.set(WORK)
 
-app = Flask(__name__)
+app = FastAPI(title="quote-api", docs_url=None, redoc_url=None, openapi_url=None)
 
 
-@app.before_request
-def _start_timer():
-    request.environ["start"] = time.perf_counter()
-
-
-@app.after_request
-def _record(resp):
-    path = request.path if request.path in KNOWN_PATHS else "other"  # bound label cardinality
-    LATENCY.labels(path).observe(time.perf_counter() - request.environ["start"])
-    REQUESTS.labels(request.method, path, str(resp.status_code)).inc()
-    return resp
+@app.middleware("http")
+async def record_metrics(request: Request, call_next):
+    start = time.perf_counter()
+    response = await call_next(request)
+    path = request.url.path if request.url.path in KNOWN_PATHS else "other"  # bound cardinality
+    LATENCY.labels(path).observe(time.perf_counter() - start)
+    REQUESTS.labels(request.method, path, str(response.status_code)).inc()
+    return response
 
 
 @app.get("/healthz")
-def healthz():
-    return jsonify(status="ok")
+async def healthz():
+    return {"status": "ok"}
 
 
 @app.get("/readyz")
-def readyz():
+async def readyz():
     # Ready once the module (and calibration) has loaded; nothing external to check.
-    return jsonify(status="ready", work_units=WORK)
+    return {"status": "ready", "work_units": WORK}
 
 
 @app.get("/metrics")
-def metrics():
-    return Response(generate_latest(), mimetype=CONTENT_TYPE_LATEST)
+async def metrics():
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/api/quote")
-def quote():
-    burn(WORK)
+async def quote():
+    # The burn runs in a worker thread so the event loop (and /healthz, /metrics) stays
+    # responsive while quotes are being computed.
+    await anyio.to_thread.run_sync(burn, WORK, limiter=QUOTE_LIMITER)
     QUOTES_SERVED.inc()
-    return jsonify(quote=random.choice(QUOTES), host=os.environ.get("HOSTNAME", "local"))
+    return {"quote": random.choice(QUOTES), "host": os.environ.get("HOSTNAME", "local")}

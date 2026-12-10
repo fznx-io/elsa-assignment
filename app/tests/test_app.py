@@ -5,7 +5,9 @@ os.environ["QUOTE_CPU_MS"] = "100"
 
 import app as quote_app  # noqa: E402
 
-client = quote_app.app.test_client()
+from fastapi.testclient import TestClient  # noqa: E402
+
+client = TestClient(quote_app.app)
 
 
 def test_health_and_ready():
@@ -18,14 +20,14 @@ def test_quote_returns_json_and_does_cpu_work():
     resp = client.get("/api/quote")
     cpu = time.process_time() - start
     assert resp.status_code == 200
-    assert resp.get_json()["quote"] in quote_app.QUOTES
+    assert resp.json()["quote"] in quote_app.QUOTES
     assert 0.05 < cpu < 0.3, f"expected ~100ms CPU, got {cpu:.3f}s"
 
 
 def test_metrics_exposes_custom_series():
     client.get("/api/quote")
     client.get("/nope")
-    body = client.get("/metrics").get_data(as_text=True)
+    body = client.get("/metrics").text
     assert "quotes_served_total" in body
     assert 'http_requests_total{code="200",method="GET",path="/api/quote"}' in body
     assert 'path="other"' in body
