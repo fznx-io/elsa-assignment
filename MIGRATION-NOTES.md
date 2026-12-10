@@ -1,105 +1,126 @@
 # Part 4 — GitLab CI → GitHub Actions migration notes
 
-- **Legacy pipeline:** [`ci/legacy.gitlab-ci.yml`](ci/legacy.gitlab-ci.yml), kept for reference with the AWS keys redacted.
-- **Migrated pipeline:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+- **Before:** [`ci/legacy.gitlab-ci.yml`](ci/legacy.gitlab-ci.yml) (kept for reference, AWS keys redacted)
+- **After:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+
+## In short
+
+- **Every gate now blocks.** A failing test, a code-scan finding or a vulnerable image stops
+  the pipeline. Nothing is allowed to fail.
+- **No long-lived credentials.** No AWS keys, no registry password, no kubeconfig in CI.
+- **Images are traceable.** Each image is tagged with the git SHA, scanned before it's
+  pushed, and signed.
+- **CI never touches the cluster.** It commits the new image tag to Git, and ArgoCD deploys
+  it.
+
+I migrated what each job was *meant* to do, not its script. The service is now the Python
+app from Part 1, so `npm test` became `pytest`, but the rule is unchanged: tests must pass.
+
+## The new pipeline
 
 ```
-test ─┐
-      ├─> image: build → Trivy gate → multi-arch push to GHCR (git SHA tag) → cosign sign
-sast ─┘                                  └─> deploy: commit the new tag to the Helm chart → ArgoCD syncs
+test ──┐
+       ├──> image ──> deploy
+sast ──┘
 ```
 
-I migrated what each job was meant to do, not its literal script. The service is now the
-Python quote-api from Part 1, so `npm test` became `pytest`, but the rule stays the same:
-tests must pass.
+| Job | What it does | Runs on PRs? |
+|---|---|---|
+| `test` | `pytest` | yes |
+| `sast` | Semgrep code scan. Any finding fails it | yes |
+| `image` | build → Trivy scan → push amd64 + arm64 to GHCR → cosign sign | build and scan only |
+| `deploy` | commit the new SHA to `charts/quote-api/values.yaml`. ArgoCD syncs it | no |
 
-## What changed and why
+## What changed, and why
 
-| Legacy | Migrated | Why |
-|--------|----------|-----|
-| AWS access keys hardcoded in `variables:` | Removed. Nothing in this pipeline needs AWS. If it did: GitHub OIDC → `aws-actions/configure-aws-credentials` with `role-to-assume` | Keys in a repo are leaked keys: every clone, fork and CI log has them. OIDC gives a token that lasts ~1h and is scoped to one repo, branch or environment, with nothing to rotate. |
-| `sonar_check` with `allow_failure: true` | `sast`: Semgrep with `--error`, needed by `image` | A scan that can't fail is decoration. Any finding now stops the build, the push and the deploy. |
-| `npm test \|\| echo "tests flaky, continuing"` | `pytest`, exit code respected | A flaky test gets fixed or quarantined in the code where a reviewer can see it, not hidden by the pipeline. |
-| `only: master` on every job | Push to `main` builds and deploys. Pull requests run tests, SAST, image build and Trivy, with no push or deploy | Problems are caught before merge, not after. PRs get no registry or repo write access. |
-| `node:16`, `docker:20.10`, `bitnami/kubectl:1.24`, `sonar-scanner-cli:4.6` | Pinned current versions. Third-party actions pinned to full commit SHAs. Dependabot (`.github/dependabot.yml`) keeps them current | All four were end-of-life. Tags can be moved to point at different code, as in the tj-actions/changed-files and trivy-action compromises, while a SHA is fixed. |
-| Docker-in-Docker service | Buildx on the runner, with the GitHub Actions build cache | DinD needs a privileged container and has no layer cache. Buildx also builds amd64 and arm64 in one go, since reviewers may be on Apple Silicon. |
-| `docker login -p "$CI_REGISTRY_PASSWORD"` | `docker/login-action` with the job's `GITHUB_TOKEN`, permission `packages: write` on that job only | `-p` puts the password on the command line. `GITHUB_TOKEN` is short-lived and scoped to this repo, with no long-lived registry password. |
-| `:latest` only | Tagged with the full git SHA and the short SHA. `latest` is a convenience tag added on `main` only, and nothing deploys it | `:latest` can't be traced to a commit or rolled back. Deploying `:latest` again even does nothing, see below. |
-| `kubectl set image ...:latest` with a kubeconfig stored in a CI variable, `when: manual` | `deploy` commits the new SHA into `charts/quote-api/values.yaml`, and ArgoCD pulls it | Two bugs: setting the same `:latest` value doesn't change the pod spec, so nothing rolls out. And a cluster-admin kubeconfig lived in CI. With GitOps, CI has no cluster credentials, every deploy is a commit you can `git revert`, and ArgoCD self-heals drift. |
-| No permissions model | `permissions: {}` at the top. Each job asks only for what it needs | GitLab jobs had everything. Here a compromised test step can't push images or write to the repo. |
-| (none) | **Bonus:** Trivy gates on fixable HIGH/CRITICAL **before** the push. cosign keyless signature on the pushed image | Only a clean image reaches the registry, and the signature proves it came from this workflow. |
+### Credentials
 
-The legacy `when: manual` on deploy was a real control: a person approved production
-changes. For a real production target, I'd keep that control as a GitHub **Environment**
-`production` with required reviewers and a `main`-only branch policy, attached to the job
-that promotes to production. Here the target is the local k3d cluster, so `deploy` is
-automatic.
+| Before | Now | Why |
+|---|---|---|
+| AWS keys written in the file | Removed. If AWS were needed: GitHub OIDC → IAM role | A key in a repo is a leaked key. OIDC tokens last ~1h, with nothing to rotate |
+| `docker login -p $PASSWORD` | `GITHUB_TOKEN`, with `packages: write` on the `image` job only | No stored password, and nothing on the command line |
+| Kubeconfig stored in a CI variable | None. ArgoCD pulls from Git | CI can't touch the cluster even if compromised |
+| Every job can do everything | `permissions: {}`. Each job asks for what it needs | A compromised test step can't push images |
 
-## The gates are real: they failed on my own code first
+### Quality gates
 
-- **Semgrep, first run:** it failed on my own workflows. Every action was pinned to a tag
-  (`actions/checkout@v7`), and the `github-actions-mutable-action-tag` rule blocked it. Fix:
-  pin every action to a full commit SHA, with the version in a comment so Dependabot can bump it.
-- **Trivy, first run:** it failed on HIGH CVE-2025-47273, from setuptools 70.3.0. The app
-  doesn't use setuptools: Trivy found it in the dependency list that pip ships inside itself,
-  and pip was in the runtime image. Fix: remove pip from the runtime image, since a running
-  service doesn't need a package manager. I didn't add the CVE to an ignore list.
-- **Deliberate failure:** the `gate-demo` branch, never merged, plants a command injection
-  (`subprocess.run(f"ping -c1 {host}", shell=True)`).
-  [That run](https://github.com/fznx-io/elsa-assignment/actions/runs/48477914046) shows
-  `sast: failure` from `subprocess-shell-true`, then `image: skipped` and `deploy: skipped`.
-- **Trivy blocked a real update:** within minutes of enabling Dependabot, it proposed
-  `python:3.15.0-slim`. That image carried 12 fixable HIGH OS CVEs (apt, libc).
-  [Trivy failed the PR](https://github.com/fznx-io/elsa-assignment/actions/runs/48477496646),
-  so the image was never pushed. Dependabot now proposes only patch updates for the Python
-  base image. A new Python minor version is a deliberate change.
+| Before | Now | Why |
+|---|---|---|
+| Sonar with `allow_failure: true` | Semgrep with `--error`. `image` waits for it | A scan that can't fail is decoration |
+| `npm test \|\| echo "flaky"` | `pytest`, and its exit code counts | Fix or quarantine flaky tests in code, where reviewers see them |
+| `only: master` | PRs run tests, scans and the image build. Only `main` pushes and deploys | Catch problems before merge, not after |
+| — | **Bonus:** Trivy blocks fixable HIGH/CRITICAL **before** the push | Only clean images reach the registry |
 
-### Handling a finding
+### Build and images
 
-Fix it. If it's a genuine false positive, suppress that one line with
-`# nosemgrep: <rule-id> -- <reason>`, which a reviewer sees in the PR diff. The rule never
-gets switched off for the whole repo. Trivy exceptions work the same way: a `.trivyignore`
-entry with the CVE, a reason and an expiry date, reviewed like code.
+| Before | Now | Why |
+|---|---|---|
+| Docker-in-Docker | Buildx on the runner, with a build cache | No privileged container. Faster. One build covers amd64 and arm64 |
+| `:latest` only | Full and short git SHA. `latest` exists but nothing deploys it | Every image traces to a commit and can be rolled back |
+| EOL images: `node:16`, `docker:20.10`, `kubectl:1.24` | Current versions, pinned | All three were past end of life |
+| Actions referenced by tag | Pinned to commit SHAs, kept current by Dependabot | Tags can be repointed to malicious code (tj-actions, trivy-action) |
+| — | **Bonus:** cosign keyless signature | Proves the image came from this workflow |
 
-Why Semgrep over SonarQube or SonarCloud: there's no server to run in the compose harness
-and no token to manage. It runs the same way on a laptop and in CI
-(`docker run semgrep/semgrep semgrep scan --error ...`). Its SARIF output goes to the repo's
-Security tab, so findings show up inline on PRs.
+### Deploy
 
-## Migrating the GitLab CI variables and secrets of a real project
+| Before | Now | Why |
+|---|---|---|
+| `kubectl set image ...:latest` | Commit the new SHA tag to the chart. ArgoCD syncs | Setting the same `:latest` again changes nothing, so it never rolled out |
+| `when: manual` | Automatic here (local cluster) | See below |
 
-1. **Inventory.** Export every variable with its scope: instance, group, project and
-   environment, using the GitLab API (`GET /projects/:id/variables`, `GET /groups/:id/variables`).
-   Record each variable's `protected`, `masked` and `environment_scope` flags. The flags
-   decide where it goes in GitHub.
-2. **Remove what doesn't need to be a secret anymore.** This step matters most.
-   - Cloud keys (`AWS_ACCESS_KEY_ID` and similar) → OIDC federation. One IAM role per
-     environment, with a trust policy pinned to the token's `sub` claim, e.g.
+The manual step was a real control: a person approved production. For a real production
+target I'd keep it as a GitHub **Environment** `production` with required reviewers,
+allowing only `main` to deploy.
+
+## Proof the gates block
+
+All four gates failed for real, three of them on my own code:
+
+| Gate | What it caught | Fix |
+|---|---|---|
+| Semgrep | My workflows used tags like `actions/checkout@v7` | Pinned every action to a commit SHA |
+| Trivy | HIGH CVE-2025-47273, from setuptools code bundled inside pip, which was in the runtime image | Removed pip from the runtime image. No ignore-list entry |
+| Semgrep | A planted command injection on the `gate-demo` branch, never merged | [Run](https://github.com/fznx-io/elsa-assignment/actions/runs/48477914046): `sast` failed, so `image` and `deploy` were skipped |
+| Trivy | Dependabot's `python:3.15.0-slim` bump: 12 fixable HIGH OS CVEs | [Run](https://github.com/fznx-io/elsa-assignment/actions/runs/48477496646): never pushed. Dependabot is now patch-only for Python |
+
+**When a gate fires:** fix it. For a genuine false positive, suppress that one line with
+`# nosemgrep: <rule-id> -- <reason>`, or add a `.trivyignore` entry with a reason and an
+expiry date. Either way the reviewer sees it in the PR. Never turn a rule off repo-wide.
+
+**Why Semgrep, not SonarQube:** no server to run and no token to manage. It runs the same
+way locally and in CI, and its findings show up in the repo's Security tab and on PRs.
+
+## Migrating GitLab variables and secrets on a real project
+
+1. **Inventory.** Export every variable through the GitLab API, at project, group and
+   instance level. Record its `protected`, `masked` and `environment_scope` flags; they
+   decide where it goes.
+2. **Get rid of what you can.** This step matters most.
+   - Cloud keys → OIDC, with one IAM role per environment, trusted only for
      `repo:org/quote-api:environment:production`.
-   - Registry passwords → `GITHUB_TOKEN` (GHCR), or OIDC to ECR.
-   - `KUBECONFIG_CONTENT` → GitOps (ArgoCD pulls). If a push deploy is unavoidable, use the
-     OIDC role mapped to a narrow EKS access entry.
-3. **Map what remains:**
-   - non-secret configuration → `vars` at org, repo or environment level;
-   - secrets → `secrets`;
-   - GitLab `protected` + `environment_scope` → **environment** secrets on a protected
-     environment, with required reviewers and a branch policy;
-   - group-level variables → **org** secrets limited to selected repositories.
+   - Registry passwords → `GITHUB_TOKEN`, or OIDC to ECR.
+   - Kubeconfigs → GitOps.
+3. **Map the rest:**
 
-   Everything stored as a GitHub secret is masked in logs automatically.
-4. **Move them without them touching disk or chat.** Script GitLab API → `gh secret set NAME
-   --env production --body -` through a pipe. No `.env` files, no pasting into tickets.
-5. **Rotate after cutover.** Every secret that lived in GitLab was readable by its
-   maintainers and pipelines, so it gets a new value in GitHub. GitLab's copy is revoked once
-   the GitHub pipeline has been green for a while.
-6. **Treat committed credentials as an incident, not a migration task.** The hardcoded AWS
-   keys in the legacy file are AWS's documentation examples, but real ones would mean:
-   - deactivate the key immediately;
-   - review CloudTrail for its use;
-   - remove it from Git history only after it's dead (rewriting history doesn't un-leak it);
-   - turn on secret scanning and push protection for the GitHub org, so it can't happen again.
+   | GitLab | GitHub |
+   |---|---|
+   | plain variable | `vars` (repo, org or environment) |
+   | masked variable | `secrets` |
+   | protected + environment scope | environment secret, with reviewers and a branch rule |
+   | group variable | org secret, limited to selected repos |
 
-## Verifying the signature
+4. **Copy without touching disk.** Script GitLab API → `gh secret set NAME --env production --body -`.
+   No `.env` files, no pasting into chat.
+5. **Rotate after cutover.** Everything that lived in GitLab gets a new value. Revoke the
+   old ones once GitHub has been green for a while.
+6. **Treat a committed credential as an incident.** The legacy keys are AWS documentation
+   examples, but for real ones:
+   - deactivate the key;
+   - check CloudTrail for its use;
+   - only then clean Git history;
+   - turn on secret scanning and push protection.
+
+## Verify an image signature
 
 ```bash
 cosign verify ghcr.io/fznx-io/quote-api:<git-sha> \
