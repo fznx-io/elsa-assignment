@@ -22,14 +22,8 @@ jobs:
       - uses: actions/checkout@v7
       - run: docker compose up -d
       - run: ./scripts/run-all.sh
-      - name: Ingress answers on the host port
-        run: |
-          for i in $(seq 1 60); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/ || true)
-            [ "$code" != "000" ] && { echo "localhost:8080 -> HTTP $code"; exit 0; }
-            sleep 5
-          done
-          exit 1
+      - name: The app answers on the host port
+        run: curl -fsS --retry 10 --retry-delay 3 --retry-all-errors http://localhost:8080/api/quote
       - name: Re-run is idempotent
         run: ./scripts/run-all.sh
       - name: Diagnostics

@@ -13,6 +13,16 @@ CURL_LOG=$(mktemp)
 kubectl -n "$NS" rollout status deploy/quote-api --timeout=120s >/dev/null \
   || die "quote-api is not deployed; run scripts/20-deploy.sh first"
 
+# Topology spread is only enforced at scheduling time, so an earlier drill (or a real
+# reclaim) can leave every replica on on-demand. Re-spread first so the drill means something.
+on_spot=$(kubectl -n "$NS" get pods -l "$SEL" -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' \
+  | xargs -I{} kubectl get node {} -o jsonpath='{.metadata.labels.acme\.io/capacity}{"\n"}' | grep -c '^spot$' || true)
+if [ "$on_spot" -eq 0 ]; then
+  log "No replica on spot (left over from an earlier reclaim); restarting to re-apply placement"
+  kubectl -n "$NS" rollout restart deploy/quote-api
+  kubectl -n "$NS" rollout status deploy/quote-api --timeout=180s
+fi
+
 # The spot node hosting the most replicas: the reclaim that hurts the most.
 NODE=$(kubectl -n "$NS" get pods -l "$SEL" -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' \
   | sort | uniq -c | sort -rn | awk '{print $2}' \

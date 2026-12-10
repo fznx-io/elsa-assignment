@@ -12,7 +12,8 @@ helm upgrade --install argocd argo/argo-cd \
   --version "$ARGOCD_CHART_VERSION" \
   --namespace argocd --create-namespace \
   --values platform/argocd/values.yaml \
-  --wait --timeout 10m
+  --wait --timeout 10m >/dev/null
+ok "ArgoCD $(helm -n argocd list -f '^argocd$' -o json | jq -r '.[0].app_version') installed"
 
 log "Applying the quote-api Application"
 kubectl apply -f platform/argocd/quote-api-app.yaml

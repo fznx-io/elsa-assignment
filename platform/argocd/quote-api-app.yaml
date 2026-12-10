@@ -4,7 +4,7 @@ metadata:
   name: quote-api
   namespace: argocd
   finalizers:
-    - resources-finalizer.argocd.argoproj.io
+    - resources-finalizer.argocd.argoproj.io/foreground   # delete app -> delete its resources
 spec:
   project: default
   source:
