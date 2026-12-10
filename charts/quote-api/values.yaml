@@ -1,0 +1,48 @@
+image:
+  repository: ghcr.io/fznx-io/quote-api
+  # Full git SHA of the app build. Bumped by CI (.github/workflows/app.yml) after each push.
+  tag: 43a6a2798809bacfe2b359cbcf03f57b93729cee
+  pullPolicy: IfNotPresent
+
+# Used only when autoscaling is disabled; otherwise the HPA owns the replica count.
+replicaCount: 3
+
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+
+# The GIL caps a pod at ~1 CPU, so the limit is 1 core. The HPA scales on the request.
+resources:
+  requests:
+    cpu: 250m
+    memory: 96Mi
+  limits:
+    cpu: "1"
+    memory: 192Mi
+
+service:
+  port: 80
+
+ingress:
+  enabled: true
+  className: traefik
+  # Empty host = catch-all, so http://localhost:${HTTP_PORT}/api/quote works from the host.
+  host: ""
+
+pdb:
+  maxUnavailable: 1
+
+# Placement (see README "Decisions"):
+#   - only spot or on-demand nodes (never the GPU node or the k3s server)
+#   - prefer spot (cost)
+#   - capacity-type spread maxSkew 1, hard: with >= 2 replicas at least one is on on-demand
+#   - per-node spread, soft: rescheduling must still work while a node is drained
+placement:
+  capacityLabel: acme.io/capacity
+  spotWeight: 100
+
+env:
+  QUOTE_CPU_MS: "100"
+  QUOTE_CONCURRENCY: "2"

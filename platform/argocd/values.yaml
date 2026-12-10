@@ -1,0 +1,28 @@
+# ArgoCD, trimmed for a laptop: no Dex/SSO, no notifications, no ApplicationSet.
+global:
+  # Platform components stay off spot nodes so a reclaim never takes GitOps down.
+  # (NotIn also matches the unlabeled k3s server; the GPU node is excluded by its taint.)
+  affinity:
+    nodeAffinity:
+      type: hard
+      matchExpressions:
+        - key: acme.io/capacity
+          operator: NotIn
+          values: [spot]
+configs:
+  params:
+    server.insecure: true          # TLS ends at Traefik; local only
+  cm:
+    timeout.reconciliation: 60s    # poll the Git repo every minute
+dex:
+  enabled: false
+notifications:
+  enabled: false
+applicationSet:
+  replicas: 0
+server:
+  ingress:
+    enabled: true
+    ingressClassName: traefik
+    hostname: argocd.localhost
+    tls: false

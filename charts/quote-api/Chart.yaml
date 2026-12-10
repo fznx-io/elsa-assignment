@@ -1,0 +1,6 @@
+apiVersion: v2
+name: quote-api
+description: quote-api — random motivational quotes with ~100ms CPU work per request
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

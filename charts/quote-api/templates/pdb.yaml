@@ -1,0 +1,13 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "quote-api.labels" . | nindent 4 }}
+spec:
+  # One voluntary disruption at a time (drain, upgrade). maxUnavailable rather than
+  # minAvailable so the budget stays meaningful as the HPA scales up.
+  maxUnavailable: {{ .Values.pdb.maxUnavailable }}
+  # A pod that is already unhealthy must not block a node drain.
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels: {{- include "quote-api.selectorLabels" . | nindent 6 }}

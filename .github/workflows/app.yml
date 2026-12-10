@@ -63,3 +63,26 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # GitOps hand-off: point the chart at the image just pushed. ArgoCD picks up the commit.
+  # (Pushes made with GITHUB_TOKEN do not trigger other workflows, so this cannot loop.)
+  bump-chart:
+    needs: image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: bump-chart
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: Set image.tag to ${{ github.sha }}
+        run: |
+          sed -i -E "s/^(  tag: ).*/\1${GITHUB_SHA}/" charts/quote-api/values.yaml
+          git diff --quiet && { echo "already at ${GITHUB_SHA}"; exit 0; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "deploy: quote-api ${GITHUB_SHA::7}"
+          git push
