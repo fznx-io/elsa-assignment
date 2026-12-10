@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Toolbox: every CLI the scripts need, so the reviewer's host only needs Docker.
-FROM alpine:3.23
+FROM alpine:3.25
 
 ARG TARGETARCH
 ARG KUBECTL_VERSION=v1.37.4
