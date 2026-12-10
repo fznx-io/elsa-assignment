@@ -1,0 +1,28 @@
+# `docker compose up -d` builds the toolbox, and the toolbox creates the k3d cluster
+# (1 server + 4 agents) through the host's Docker socket, then runs troubleshoot/prepare.sh.
+# Progress: `docker compose logs -f toolbox`. Every scripts/NN-*.sh waits for it to finish.
+name: elsa-assignment
+
+services:
+  toolbox:
+    build: ./toolbox
+    image: elsa-assignment-toolbox:local
+    command: ["bash", "/work/scripts/00-cluster.sh", "--bootstrap"]
+    init: true
+    restart: unless-stopped
+    environment:
+      IN_TOOLBOX: "1"
+      CLUSTER_NAME: ${CLUSTER_NAME:-acme}
+      HTTP_PORT: ${HTTP_PORT:-8080}
+      KUBECONFIG: /root/.kube/config
+    volumes:
+      # Rootless Docker / non-default engines: set DOCKER_SOCK in .env (see README).
+      - ${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - ./:/work
+    working_dir: /work
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/cluster-ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 120
+      start_period: 10s

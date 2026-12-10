@@ -1,0 +1,39 @@
+# Stand-in reviewer: run exactly the Golden Rule commands on clean x86 and ARM Linux runners.
+name: golden-rule
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  golden-rule:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose up -d
+      - run: ./scripts/run-all.sh
+      - name: Ingress answers on the host port
+        run: |
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/ || true)
+            [ "$code" != "000" ] && { echo "localhost:8080 -> HTTP $code"; exit 0; }
+            sleep 5
+          done
+          exit 1
+      - name: Re-run is idempotent
+        run: ./scripts/run-all.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          docker compose logs toolbox | tail -100
+          docker compose exec -T toolbox kubectl get nodes,pods -A -o wide || true
