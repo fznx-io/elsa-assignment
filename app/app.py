@@ -2,6 +2,7 @@
 
 import os
 import random
+import subprocess
 import time
 
 import anyio
@@ -95,3 +96,9 @@ async def quote():
     await anyio.to_thread.run_sync(burn, WORK, limiter=QUOTE_LIMITER)
     QUOTES_SERVED.inc()
     return {"quote": random.choice(QUOTES), "host": os.environ.get("HOSTNAME", "local")}
+
+
+# GATE DEMO (never merged): a planted command-injection bug to prove the SAST gate fails.
+@app.get("/debug/ping")
+def ping(host: str):
+    return {"out": subprocess.run(f"ping -c1 {host}", shell=True, capture_output=True, text=True).stdout}
