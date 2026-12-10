@@ -1,7 +1,7 @@
 image:
   repository: ghcr.io/fznx-io/quote-api
   # Full git SHA of the app build. Bumped by CI (.github/workflows/app.yml) after each push.
-  tag: 43a6a2798809bacfe2b359cbcf03f57b93729cee
+  tag: 10c5751deee4642e956f311b5e5ca330970da3f8
   pullPolicy: IfNotPresent
 
 # Used only when autoscaling is disabled; otherwise the HPA owns the replica count.
