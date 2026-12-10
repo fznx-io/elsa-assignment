@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # ---- build: resolve dependencies into a self-contained virtualenv ----
-FROM python:3.14.11-slim AS build
+FROM python:3.15.0-slim AS build
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN python -m venv /venv
 COPY requirements.txt /tmp/
@@ -8,7 +8,7 @@ RUN /venv/bin/pip install --only-binary=:all: -r /tmp/requirements.txt \
  && /venv/bin/pip uninstall -y pip
 
 # ---- runtime: no pip cache, no build tools, non-root ----
-FROM python:3.14.11-slim
+FROM python:3.15.0-slim
 ENV PATH=/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 # No package manager at runtime: pip is not needed to run the app, and its vendored
 # setuptools code was the only HIGH finding Trivy reported for this image.
